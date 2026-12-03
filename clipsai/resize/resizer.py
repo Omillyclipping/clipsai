@@ -21,11 +21,11 @@ from clipsai.media.editor import MediaEditor
 from clipsai.media.video_file import VideoFile
 from clipsai.utils import pytorch
 from clipsai.utils.conversions import bytes_to_gibibytes
+from .face_mesh import FaceMesher
 
 # 3rd party imports
 import cv2
 from facenet_pytorch import MTCNN
-import mediapipe as mp
 import numpy as np
 from sklearn.cluster import KMeans
 import torch
@@ -73,7 +73,7 @@ class Resizer:
             device=device,
         )
         # media pipe automatically uses gpu if available
-        self._face_mesher = mp.solutions.face_mesh.FaceMesh()
+        self._face_mesher = FaceMesher()
         self._media_editor = MediaEditor()
 
     def resize(
@@ -915,16 +915,9 @@ class Resizer:
         mar: float
             The mouth aspect ratio.
         """
-        results = self._face_mesher.process(face)
-        if results.multi_face_landmarks is None:
+        landmarks = self._face_mesher.landmarks(face)
+        if landmarks is None:
             return None
-
-        landmarks = []
-        for landmark in results.multi_face_landmarks[0].landmark:
-            landmarks.append([landmark.x, landmark.y])
-        landmarks = np.array(landmarks)
-        landmarks[:, 0] *= face.shape[1]
-        landmarks[:, 1] *= face.shape[0]
 
         # inner lip
         upper_lip = landmarks[[95, 88, 178, 87, 14, 317, 402, 318, 324], :]
@@ -1030,5 +1023,8 @@ class Resizer:
         """
         del self._face_detector
         self._face_detector = None
+        if self._face_mesher is not None:
+            self._face_mesher.close()
+            self._face_mesher = None
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
