@@ -1,5 +1,5 @@
 """
-Diarize an audio file using pyannote/speaker-diarization-3.1
+Diarize an audio file using pyannote (community-1 on pyannote.audio 4, 3.1 on 3.x)
 
 Notes
 -----
@@ -54,10 +54,23 @@ class PyannoteDiarizer:
             device = get_compute_device()
         assert_compute_device_available(device)
 
-        self.pipeline = Pipeline.from_pretrained(
-            "pyannote/speaker-diarization-3.1",
-            use_auth_token=auth_token,
-        ).to(torch.device(device))
+        # pyannote.audio 4 renamed `use_auth_token` to `token` and recommends the
+        # community-1 model; 3.x keeps using speaker-diarization-3.1. Either model is
+        # gated: the token's Hugging Face account must accept its terms first.
+        model = os.environ.get("CLIPSAI_DIARIZATION_MODEL")
+        try:
+            pipeline = Pipeline.from_pretrained(
+                model or "pyannote/speaker-diarization-community-1", token=auth_token
+            )
+        except TypeError:
+            model = model or "pyannote/speaker-diarization-3.1"
+            pipeline = Pipeline.from_pretrained(model, use_auth_token=auth_token)
+        if pipeline is None:
+            raise RuntimeError(
+                "Could not load the pyannote diarization model. Check the Hugging "
+                "Face token and that its account accepted the model's terms."
+            )
+        self.pipeline = pipeline.to(torch.device(device))
         logging.debug("Pyannote using device: {}".format(self.pipeline.device))
 
     def diarize(
@@ -104,7 +117,11 @@ class PyannoteDiarizer:
                 overwrite=False,
             )
 
-        pyannote_segments: Annotation = self.pipeline({"audio": wav_file.path})
+        output = self.pipeline({"audio": wav_file.path})
+        # pyannote.audio 4 returns an object holding the Annotation
+        pyannote_segments: Annotation = getattr(
+            output, "speaker_diarization", output
+        )
 
         adjusted_speaker_segments = self._adjust_segments(
             pyannote_segments=pyannote_segments,
