@@ -18,6 +18,7 @@ use that as the number of speakers to detect.
 import logging
 import os
 import uuid
+import wave
 
 # local package imports
 from clipsai.media.audio_file import AudioFile
@@ -26,6 +27,7 @@ from clipsai.utils.pytorch import get_compute_device, assert_compute_device_avai
 # third party imports
 from pyannote.audio import Pipeline
 from pyannote.core.annotation import Annotation
+import numpy as np
 import torch
 
 
@@ -117,7 +119,9 @@ class PyannoteDiarizer:
                 overwrite=False,
             )
 
-        output = self.pipeline({"audio": wav_file.path})
+        # pass samples in memory: pyannote.audio 4 reads files with torchcodec, which
+        # doesn't load against every FFmpeg build (e.g. Homebrew's FFmpeg 8+)
+        output = self.pipeline(self._load_wav(wav_file.path))
         # pyannote.audio 4 returns an object holding the Annotation
         pyannote_segments: Annotation = getattr(
             output, "speaker_diarization", output
@@ -133,6 +137,20 @@ class PyannoteDiarizer:
         wav_file.delete()
 
         return adjusted_speaker_segments
+
+    @staticmethod
+    def _load_wav(path: str) -> dict:
+        """
+        Reads a 16-bit PCM wav file into pyannote's in-memory input format. Other wav
+        formats are passed by path.
+        """
+        with wave.open(path, "rb") as f:
+            if f.getsampwidth() != 2:
+                return {"audio": path}
+            channels, sample_rate = f.getnchannels(), f.getframerate()
+            samples = np.frombuffer(f.readframes(f.getnframes()), dtype="<i2")
+        waveform = samples.reshape(-1, channels).T.astype(np.float32) / 32768.0
+        return {"waveform": torch.from_numpy(waveform), "sample_rate": sample_rate}
 
     def _adjust_segments(
         self,
